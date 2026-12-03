@@ -7,7 +7,6 @@ import {
   EuiButtonEmpty,
   EuiCallOut,
   EuiPanel,
-  EuiResizableContainer,
   EuiDescriptionList,
   EuiDescriptionListTitle,
   EuiDescriptionListDescription,
@@ -15,7 +14,7 @@ import {
   EuiSpacer,
   EuiToolTip,
 } from '@elastic/eui';
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { RouteComponentProps, withRouter } from 'react-router-dom';
 import {
   TableListView,
@@ -40,7 +39,9 @@ import {
 } from '../../../types/index';
 import { ScheduleDetails } from '../../common/ScheduleDetails';
 import { MetricsSummaryPanel } from '../metrics/metrics_summary';
-import { DocumentScoresTable } from '../metrics/document_score_table';
+import { MetricsDistributionChart } from '../metrics/metrics_distribution_chart';
+import { QueryTimeChart } from '../metrics/query_time_chart';
+import { DocumentScoresModal } from '../metrics/document_score_table';
 import {
   NDCG_TOOL_TIP,
   PRECISION_TOOL_TIP,
@@ -91,6 +92,12 @@ export const EvaluationExperimentView: React.FC<EvaluationExperimentViewProps> =
   const [queryEvaluations, setQueryEvaluations] = useState<QueryEvaluationRow[]>([]);
 
   const [tableColumns, setTableColumns] = useState<any[]>([]);
+
+  const successfulMetrics = useMemo(
+    () =>
+      queryEvaluations.filter((query) => query.status === 'success').map((query) => query.metrics),
+    [queryEvaluations]
+  );
 
   const [selectedQuery, setSelectedQuery] = useState<string | null>(null);
   const [selectedQueryScores, setSelectedQueryScores] = useState<
@@ -474,49 +481,42 @@ export const EvaluationExperimentView: React.FC<EvaluationExperimentViewProps> =
     </EuiPanel>
   );
 
+  const closeDocumentScores = () => {
+    setSelectedQuery(null);
+    setSelectedQueryScores([]);
+  };
+
   const resultsPane = (
     <EuiPanel hasBorder paddingSize="l">
-      <EuiResizableContainer>
-        {(EuiResizablePanel, EuiResizableButton) => (
-          <>
-            <EuiResizablePanel initialSize={50} minSize="15%">
-              {error ? (
-                <EuiCallOut title="Error" color="danger">
-                  <p>{error}</p>
-                </EuiCallOut>
-              ) : (
-                <AnyTableListView
-                  key={`table-${queryEvaluations.length}`}
-                  entityName="Query"
-                  entityNamePlural="Queries"
-                  tableColumns={tableColumns}
-                  findItems={findQueries as any}
-                  loading={loading}
-                  initialPageSize={10}
-                  search={{
-                    box: {
-                      incremental: true,
-                      placeholder: 'Query...',
-                      schema: true,
-                    },
-                  }}
-                />
-              )}
-            </EuiResizablePanel>
-
-            <EuiResizableButton />
-
-            <EuiResizablePanel initialSize={50} minSize="30%">
-              {selectedQuery && selectedQueryScores && (
-                <DocumentScoresTable
-                  queryText={selectedQuery}
-                  documentScores={selectedQueryScores}
-                />
-              )}
-            </EuiResizablePanel>
-          </>
-        )}
-      </EuiResizableContainer>
+      {error ? (
+        <EuiCallOut title="Error" color="danger">
+          <p>{error}</p>
+        </EuiCallOut>
+      ) : (
+        <AnyTableListView
+          key={`table-${queryEvaluations.length}`}
+          entityName="Query"
+          entityNamePlural="Queries"
+          tableColumns={tableColumns}
+          findItems={findQueries as any}
+          loading={loading}
+          initialPageSize={10}
+          search={{
+            box: {
+              incremental: true,
+              placeholder: 'Query...',
+              schema: true,
+            },
+          }}
+        />
+      )}
+      {selectedQuery && (
+        <DocumentScoresModal
+          queryText={selectedQuery}
+          documentScores={selectedQueryScores}
+          onClose={closeDocumentScores}
+        />
+      )}
     </EuiPanel>
   );
 
@@ -534,13 +534,15 @@ export const EvaluationExperimentView: React.FC<EvaluationExperimentViewProps> =
         </>
       )}
       <MetricsSummaryPanel
-        metrics={queryEvaluations
-          .filter((query) => query.status === 'success')
-          .map((query) => query.metrics)}
+        metrics={successfulMetrics}
         tookValues={queryEvaluations
           .filter((query) => query.status === 'success')
           .map((query) => query.took)}
       />
+      <EuiSpacer size="m" />
+      <MetricsDistributionChart metrics={successfulMetrics} />
+      <EuiSpacer size="m" />
+      <QueryTimeChart queries={queryEvaluations} />
       <EuiSpacer size="m" />
       {resultsPane}
     </>
