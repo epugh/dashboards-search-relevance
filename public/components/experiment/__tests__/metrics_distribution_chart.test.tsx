@@ -109,10 +109,57 @@ describe('buildMetricsDistributionSpec', () => {
       value: 1,
     });
   });
+
+  it('keeps the legend on the right with axis titles by default', () => {
+    const spec = buildMetricsDistributionSpec(buildMetricValueRows(metrics));
+
+    expect(spec.encoding.color).not.toHaveProperty('legend');
+    expect(spec.encoding.y.title).toBe('Relative density');
+  });
+
+  it('moves the legend below the plot and drops the y-axis title in compact mode', () => {
+    const spec = buildMetricsDistributionSpec(buildMetricValueRows(metrics), { compact: true });
+
+    expect(spec.encoding.color.legend).toEqual({
+      orient: 'bottom',
+      direction: 'horizontal',
+      columns: 2,
+      title: null,
+    });
+    expect(spec.encoding.y.title).toBeNull();
+    expect(spec.encoding.x.title).toBe('Score');
+  });
 });
 
+// The spec embedded in the last vega expression passed to the renderer.
+const lastRenderedSpec = () => {
+  const { expression } = mockRenderer.mock.calls[mockRenderer.mock.calls.length - 1][0];
+  return JSON.parse(JSON.parse(expression.replace(/^vega spec=/, '')));
+};
+
 describe('MetricsDistributionChart', () => {
-  afterEach(() => mockRenderer.mockClear());
+  const desktopWidth = window.innerWidth;
+
+  afterEach(() => {
+    mockRenderer.mockClear();
+    window.innerWidth = desktopWidth;
+  });
+
+  it('uses the compact layout at phone width', () => {
+    window.innerWidth = 400;
+    render(<MetricsDistributionChart metrics={metrics} />);
+
+    expect(lastRenderedSpec().encoding.color.legend.orient).toBe('bottom');
+    expect(screen.getByText(/Tap a metric in the legend/)).toBeInTheDocument();
+  });
+
+  it('uses the full layout at desktop width', () => {
+    window.innerWidth = 1280;
+    render(<MetricsDistributionChart metrics={metrics} />);
+
+    expect(lastRenderedSpec().encoding.color).not.toHaveProperty('legend');
+    expect(screen.getByText(/Click a metric in the legend/)).toBeInTheDocument();
+  });
 
   it('renders the chart in its own card with the query count', () => {
     render(<MetricsDistributionChart metrics={metrics} />);

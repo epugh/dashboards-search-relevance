@@ -38,9 +38,27 @@ import {
   ScheduledJob,
 } from '../../../types/index';
 import { ScheduleDetails } from '../../common/ScheduleDetails';
+import {
+  buildMobileMetricsColumn,
+  hiddenOnMobile,
+  queryMobileOptions,
+} from '../metrics/query_results_mobile';
 import { MetricsSummaryPanel } from '../metrics/metrics_summary';
 import { MetricsDistributionChart } from '../metrics/metrics_distribution_chart';
 import { QueryTimeChart } from '../metrics/query_time_chart';
+import {
+  MetricsComparisonPanel,
+  MetricsDistributionComparison,
+  QueryTimeComparison,
+  toComparisonSeries,
+} from '../metrics/experiment_comparison';
+import { ExperimentCompareSelector } from './experiment_compare_selector';
+import {
+  ExperimentListSource,
+  findComparableExperiments,
+  getCompareId,
+  withCompareId,
+} from '../utils/comparable_experiments';
 import { DocumentScoresModal } from '../metrics/document_score_table';
 import {
   NDCG_TOOL_TIP,
@@ -64,6 +82,7 @@ import {
   QueryEvaluationStatus,
 } from '../utils/query_evaluation_builder';
 import { loadExperimentResourcesParallel } from '../services/experiment_resource_loader';
+import { loadEvaluationRows } from '../services/evaluation_rows_loader';
 import { formatTook } from '../../../utils/took';
 
 interface EvaluationExperimentViewProps extends RouteComponentProps<{ id: string }> {
@@ -78,6 +97,7 @@ export const EvaluationExperimentView: React.FC<EvaluationExperimentViewProps> =
   notifications,
   inputExperiment,
   history,
+  location,
   dataSourceId,
 }) => {
   const AnyTableListView = TableListView as unknown as React.ComponentType<any>;
@@ -92,6 +112,37 @@ export const EvaluationExperimentView: React.FC<EvaluationExperimentViewProps> =
   const [queryEvaluations, setQueryEvaluations] = useState<QueryEvaluationRow[]>([]);
 
   const [tableColumns, setTableColumns] = useState<any[]>([]);
+
+  // Comparing with another experiment that shares the query set and judgments.
+  const [allExperiments, setAllExperiments] = useState<ExperimentListSource[]>([]);
+  const [searchConfigurationNames, setSearchConfigurationNames] = useState<Map<string, string>>(
+    new Map()
+  );
+  const [compareListLoading, setCompareListLoading] = useState<boolean>(true);
+  const [compareRows, setCompareRows] = useState<QueryEvaluationRow[] | null>(null);
+  const [compareRowsLoading, setCompareRowsLoading] = useState<boolean>(false);
+  const compareId = getCompareId(location?.search ?? '');
+
+  const currentListedExperiment = allExperiments.find((e) => e.id === inputExperiment.id);
+  const comparableExperiments = useMemo(() => {
+    const current = allExperiments.find((e) => e.id === inputExperiment.id);
+    return findComparableExperiments(allExperiments, {
+      id: inputExperiment.id,
+      querySetId: inputExperiment.querySetId,
+      judgmentList: current?.judgmentList ?? [inputExperiment.judgmentId],
+    });
+  }, [allExperiments, inputExperiment]);
+  const comparedExperiment = comparableExperiments.find((e) => e.id === compareId) ?? null;
+
+  const handleCompareChange = useCallback(
+    (experimentId: string | null) => {
+      history.replace({
+        pathname: location.pathname,
+        search: withCompareId(location.search, experimentId),
+      });
+    },
+    [history, location]
+  );
 
   const successfulMetrics = useMemo(
     () =>
@@ -179,45 +230,12 @@ export const EvaluationExperimentView: React.FC<EvaluationExperimentViewProps> =
         const _scheduledExperimentJob = resources?.scheduledExperimentJob;
 
         const queryTexts = getQueryTextsFromQuerySet(_querySet?.querySetQueries);
-        const querySetSize = queryTexts.length;
-        const evaluationQuery = {
-          index: 'search-relevance-evaluation-result',
-          query: {
-            match: {
-              experimentId: _experiment.id,
-            },
-          },
-          size: Math.max(querySetSize, 1),
-        };
-
-        const variantQuery = {
-          index: 'search-relevance-experiment-variant',
-          query: {
-            match: {
-              experimentId: _experiment.id,
-            },
-          },
-          size: Math.max(querySetSize, 1),
-        };
-
-        const dsQuery = dataSourceId ? { query: { dataSourceId } } : {};
-
-        const [evaluationSearchResult, variantSearchResult] = await Promise.all([
-          http.post(ServiceEndpoints.GetSearchResults, {
-            body: JSON.stringify({ query: evaluationQuery }),
-            ...dsQuery,
-          }),
-          http.post(ServiceEndpoints.GetSearchResults, {
-            body: JSON.stringify({ query: variantQuery }),
-            ...dsQuery,
-          }),
-        ]);
-
-        const parseResults =
-          evaluationSearchResult?.result?.hits?.hits &&
-          combineResults(
-            ...evaluationSearchResult.result.hits.hits.map((x: any) => toQueryEvaluation(x._source))
-          );
+        const parseResults = await loadEvaluationRows(
+          http,
+          _experiment as { id: string; results?: unknown },
+          queryTexts,
+          dataSourceId
+        );
 
         if (_experiment && _searchConfiguration && _querySet && _judgmentSet) {
           setExperiment(parsedExperiment.data);
@@ -226,27 +244,7 @@ export const EvaluationExperimentView: React.FC<EvaluationExperimentViewProps> =
           setJudgmentSet(_judgmentSet);
           setScheduledExperimentJob(_scheduledExperimentJob);
           if (parseResults.success) {
-            const evaluationByQueryText = new Map<string, QueryEvaluation>();
-            for (const evaluation of parseResults.data as QueryEvaluation[]) {
-              evaluationByQueryText.set(evaluation.queryText, evaluation);
-            }
-
-            const experimentResults = Array.isArray(_experiment.results) ? _experiment.results : [];
-            const variantSources = parseVariantSources(variantSearchResult?.result?.hits?.hits ?? []);
-            const queryExecutionOrder = getQueryExecutionOrder(experimentResults);
-            const variantStatusByQueryText = mapQueryStatusesFromVariants(
-              queryExecutionOrder,
-              variantSources
-            );
-            const tookByQueryText = mapTookFromVariants(queryExecutionOrder, variantSources);
-
-            const queryRows = buildQueryEvaluationRows({
-              queryTexts,
-              evaluationByQueryText,
-              experimentResults,
-              variantStatusByQueryText,
-              tookByQueryText,
-            });
+            const queryRows = parseResults.data;
             setQueryEvaluations(queryRows);
 
             const outcomeCounts = countQueryOutcomes(queryRows);
@@ -299,6 +297,96 @@ export const EvaluationExperimentView: React.FC<EvaluationExperimentViewProps> =
 
     fetchExperiment();
   }, [http, inputExperiment, dataSourceId]);
+
+  useEffect(() => {
+    let cancelled = false;
+    const options = dataSourceId ? { query: { dataSourceId } } : {};
+    setCompareListLoading(true);
+    Promise.all([
+      http.get(ServiceEndpoints.Experiments, options),
+      http.get(ServiceEndpoints.SearchConfigurations, options),
+    ])
+      .then(([experimentsResponse, configurationsResponse]) => {
+        if (cancelled) return;
+        const hits = (response: any) => (response?.hits?.hits ?? []).map((hit: any) => hit._source);
+        setAllExperiments(hits(experimentsResponse));
+        setSearchConfigurationNames(
+          new Map(hits(configurationsResponse).map((config: any) => [config.id, config.name]))
+        );
+      })
+      .catch((err) => console.error('Failed to load experiments to compare with', err))
+      .finally(() => !cancelled && setCompareListLoading(false));
+    return () => {
+      cancelled = true;
+    };
+  }, [http, dataSourceId]);
+
+  useEffect(() => {
+    if (!comparedExperiment || !querySet) {
+      setCompareRows(null);
+      return;
+    }
+    let cancelled = false;
+    setCompareRowsLoading(true);
+    loadEvaluationRows(
+      http,
+      comparedExperiment.source as { id: string; results?: unknown },
+      getQueryTextsFromQuerySet(querySet.querySetQueries),
+      dataSourceId
+    )
+      .then((result) => {
+        if (cancelled) return;
+        if (result.success) {
+          setCompareRows(result.data);
+        } else {
+          setCompareRows(null);
+          notifications.toasts.addDanger({
+            title: 'Unable to load the experiment to compare with',
+            text: result.errors.join(', '),
+          });
+        }
+      })
+      .catch((err) => {
+        if (!cancelled) {
+          setCompareRows(null);
+          notifications.toasts.addError(err, { title: 'Unable to load the experiment to compare with' });
+        }
+      })
+      .finally(() => !cancelled && setCompareRowsLoading(false));
+    return () => {
+      cancelled = true;
+    };
+  }, [http, comparedExperiment, querySet, dataSourceId, notifications]);
+
+  const comparisonSeries = useMemo(() => {
+    if (!comparedExperiment || !compareRows) {
+      return null;
+    }
+    const comparedConfigName = searchConfigurationNames.get(
+      comparedExperiment.searchConfigurationId
+    );
+    // Label by search configuration, which is what differs, unless the names don't tell them apart.
+    const byConfig =
+      searchConfiguration?.name && comparedConfigName && searchConfiguration.name !== comparedConfigName;
+    return toComparisonSeries(
+      {
+        label: byConfig ? searchConfiguration.name : experiment?.name ?? inputExperiment.id,
+        queries: queryEvaluations,
+      },
+      {
+        label: byConfig ? (comparedConfigName as string) : comparedExperiment.name,
+        queries: compareRows,
+      }
+    );
+  }, [
+    comparedExperiment,
+    compareRows,
+    searchConfigurationNames,
+    searchConfiguration,
+    experiment,
+    inputExperiment.id,
+    queryEvaluations,
+  ]);
 
   const getStatusIndicator = (status: QueryEvaluationStatus, statusMessage?: string) => {
     // EuiHealth matches experiment listing status styling (see common_utils/status.ts).
@@ -370,12 +458,14 @@ export const EvaluationExperimentView: React.FC<EvaluationExperimentViewProps> =
               {queryText}
             </EuiButtonEmpty>
           ),
+          mobileOptions: queryMobileOptions(handleQueryClick),
         },
         {
           field: 'status',
           name: 'Status',
           dataType: 'string',
           sortable: true,
+          mobileOptions: { header: false },
           render: (_status: QueryEvaluationStatus, row: QueryEvaluationRow) =>
             getStatusIndicator(row.status, row.statusMessage),
         },
@@ -411,6 +501,8 @@ export const EvaluationExperimentView: React.FC<EvaluationExperimentViewProps> =
           ),
           dataType: 'number',
           sortable: true,
+          // On phones these are replaced by the single metrics grid added below.
+          mobileOptions: hiddenOnMobile,
           render: (value: any, row: QueryEvaluationRow) => {
             if (row.status !== 'success') {
               return '—';
@@ -425,6 +517,9 @@ export const EvaluationExperimentView: React.FC<EvaluationExperimentViewProps> =
           },
         });
       });
+      if (metricNames.length > 0) {
+        columns.push(buildMobileMetricsColumn(metricNames));
+      }
 
       setTableColumns(columns);
       setLoading(false);
@@ -487,7 +582,7 @@ export const EvaluationExperimentView: React.FC<EvaluationExperimentViewProps> =
   };
 
   const resultsPane = (
-    <EuiPanel hasBorder paddingSize="l">
+    <EuiPanel hasBorder paddingSize="l" className="srwQueryResultsPane">
       {error ? (
         <EuiCallOut title="Error" color="danger">
           <p>{error}</p>
@@ -533,16 +628,57 @@ export const EvaluationExperimentView: React.FC<EvaluationExperimentViewProps> =
           <EuiSpacer size="m" />
         </>
       )}
-      <MetricsSummaryPanel
-        metrics={successfulMetrics}
-        tookValues={queryEvaluations
-          .filter((query) => query.status === 'success')
-          .map((query) => query.took)}
+      <ExperimentCompareSelector
+        experiments={comparableExperiments}
+        searchConfigurationNames={searchConfigurationNames}
+        selectedId={compareId}
+        isLoading={compareListLoading || compareRowsLoading}
+        onCompareChange={handleCompareChange}
       />
       <EuiSpacer size="m" />
-      <MetricsDistributionChart metrics={successfulMetrics} />
-      <EuiSpacer size="m" />
-      <QueryTimeChart queries={queryEvaluations} />
+      {comparisonSeries ? (
+        <>
+          {currentListedExperiment?.size !== undefined &&
+            comparedExperiment?.source.size !== undefined &&
+            currentListedExperiment.size !== comparedExperiment.source.size && (
+              <>
+                <EuiCallOut
+                  title="These experiments score a different number of results per query"
+                  color="warning"
+                  iconType="alert"
+                  size="s"
+                  data-test-subj="compareDifferentCutoffs"
+                >
+                  <p>
+                    A scores the top {currentListedExperiment.size} results and B the top{' '}
+                    {comparedExperiment.source.size}, so metrics such as NDCG and Precision are
+                    measured at different cut-offs. Part of any difference comes from that, not
+                    only from the search configuration.
+                  </p>
+                </EuiCallOut>
+                <EuiSpacer size="m" />
+              </>
+            )}
+          <MetricsComparisonPanel series={comparisonSeries} />
+          <EuiSpacer size="m" />
+          <MetricsDistributionComparison series={comparisonSeries} />
+          <EuiSpacer size="m" />
+          <QueryTimeComparison series={comparisonSeries} />
+        </>
+      ) : (
+        <>
+          <MetricsSummaryPanel
+            metrics={successfulMetrics}
+            tookValues={queryEvaluations
+              .filter((query) => query.status === 'success')
+              .map((query) => query.took)}
+          />
+          <EuiSpacer size="m" />
+          <MetricsDistributionChart metrics={successfulMetrics} />
+          <EuiSpacer size="m" />
+          <QueryTimeChart queries={queryEvaluations} />
+        </>
+      )}
       <EuiSpacer size="m" />
       {resultsPane}
     </>

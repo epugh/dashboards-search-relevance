@@ -72,10 +72,61 @@ describe('buildQueryTimeSpec', () => {
       '95th percentile 40 ms',
     ]);
   });
+
+  it('labels the median and p95 lines with a key above the plot, solid and dashed', () => {
+    const points = buildQueryTimePoints(queries);
+    const spec = buildQueryTimeSpec(points, computeQueryTimeStats(points)!);
+    const { strokeDash } = spec.layer[1].encoding;
+
+    expect(spec.layer[1].mark.type).toBe('rule');
+    expect(strokeDash.scale).toEqual({
+      domain: ['Median 2 ms', '95th percentile 40 ms'],
+      range: [[], [6, 4]],
+    });
+    expect(strokeDash.legend).toMatchObject({ orient: 'top', title: null });
+  });
+
+  it('shortens titles and labels and shrinks points in compact mode', () => {
+    const points = buildQueryTimePoints(queries);
+    const spec = buildQueryTimeSpec(points, computeQueryTimeStats(points)!, { compact: true });
+
+    expect(spec.layer[0].encoding.x.title).toBe('Run order');
+    expect(spec.layer[0].encoding.y.title).toBe('ms');
+    expect(spec.layer[0].mark.point).toEqual({ size: 10 });
+    expect(spec.layer[1].data.values.map((line: { label: string }) => line.label)).toEqual([
+      'Median 2 ms',
+      'p95 40 ms',
+    ]);
+  });
 });
 
+// The spec embedded in the last vega expression passed to the renderer.
+const lastRenderedSpec = () => {
+  const { expression } = mockRenderer.mock.calls[mockRenderer.mock.calls.length - 1][0];
+  return JSON.parse(JSON.parse(expression.replace(/^vega spec=/, '')));
+};
+
 describe('QueryTimeChart', () => {
-  afterEach(() => mockRenderer.mockClear());
+  const desktopWidth = window.innerWidth;
+
+  afterEach(() => {
+    mockRenderer.mockClear();
+    window.innerWidth = desktopWidth;
+  });
+
+  it('uses the compact layout at phone width', () => {
+    window.innerWidth = 400;
+    render(<QueryTimeChart queries={queries} />);
+
+    expect(lastRenderedSpec().layer[0].encoding.x.title).toBe('Run order');
+  });
+
+  it('uses the full layout at desktop width', () => {
+    window.innerWidth = 1280;
+    render(<QueryTimeChart queries={queries} />);
+
+    expect(lastRenderedSpec().layer[0].encoding.x.title).toBe('Query, in the order it ran');
+  });
 
   it('renders the chart with the summary numbers', () => {
     render(<QueryTimeChart queries={queries} />);
