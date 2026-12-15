@@ -4,7 +4,14 @@
  */
 
 import React, { useMemo } from 'react';
-import { EuiCallOut, EuiPanel, EuiSpacer, EuiText, EuiTitle } from '@elastic/eui';
+import {
+  EuiCallOut,
+  EuiPanel,
+  EuiSpacer,
+  EuiText,
+  EuiTitle,
+  useIsWithinBreakpoints,
+} from '@elastic/eui';
 import { useOpenSearchDashboards } from '../../../../../../src/plugins/opensearch_dashboards_react/public';
 import { AppPluginStartDependencies } from '../../../types';
 import { formatTook } from '../../../utils/took';
@@ -70,17 +77,31 @@ export const computeQueryTimeStats = (points: QueryTimePoint[]): QueryTimeStats 
   };
 };
 
-export const buildQueryTimeSpec = (points: QueryTimePoint[], stats: QueryTimeStats) => {
+export interface QueryTimeSpecOptions {
+  // Narrow (phone-width) layout: shorter axis titles and line labels, and smaller points, so a
+  // few hundred queries don't merge into one blob across a phone-width plot.
+  compact?: boolean;
+}
+
+export const buildQueryTimeSpec = (
+  points: QueryTimePoint[],
+  stats: QueryTimeStats,
+  { compact = false }: QueryTimeSpecOptions = {}
+) => {
   // symlog behaves like a log scale but still shows the many 0 ms queries.
   const y = {
     field: 'took',
     type: 'quantitative',
-    title: 'Time taken (ms)',
+    title: compact ? 'ms' : 'Time taken (ms)',
     scale: { type: 'symlog' },
   };
   const referenceLines = [
     { label: `Median ${formatTook(stats.median)}`, took: stats.median, dash: [] },
-    { label: `95th percentile ${formatTook(stats.p95)}`, took: stats.p95, dash: [6, 4] },
+    {
+      label: `${compact ? 'p95' : '95th percentile'} ${formatTook(stats.p95)}`,
+      took: stats.p95,
+      dash: [6, 4],
+    },
   ];
 
   return {
@@ -90,14 +111,19 @@ export const buildQueryTimeSpec = (points: QueryTimePoint[], stats: QueryTimeSta
     layer: [
       {
         data: { values: points },
-        mark: { type: 'line', interpolate: 'linear', point: { size: 30 }, strokeWidth: 1 },
+        mark: {
+          type: 'line',
+          interpolate: 'linear',
+          point: { size: compact ? 10 : 30 },
+          strokeWidth: 1,
+        },
         encoding: {
           x: {
             field: 'run',
             type: 'quantitative',
-            title: 'Query, in the order it ran',
+            title: compact ? 'Run order' : 'Query, in the order it ran',
             scale: { domain: [1, Math.max(points.length, 2)] },
-            axis: { tickMinStep: 1, format: 'd' },
+            axis: { tickMinStep: 1, format: 'd', ...(compact && { tickCount: 4 }) },
           },
           y,
           tooltip: [
@@ -110,24 +136,35 @@ export const buildQueryTimeSpec = (points: QueryTimePoint[], stats: QueryTimeSta
       },
       {
         data: { values: referenceLines },
-        layer: [
-          {
-            mark: { type: 'rule', color: '#69707D', strokeWidth: 1.5 },
-            encoding: { y, strokeDash: { field: 'dash', type: 'nominal', scale: null, legend: null } },
-          },
-          {
-            mark: {
-              type: 'text',
-              align: 'right',
-              baseline: 'bottom',
-              dy: -3,
-              x: 'width',
-              color: '#69707D',
-              fontWeight: 'bold',
+        mark: { type: 'rule', color: '#69707D', strokeWidth: 1.5 },
+        encoding: {
+          y,
+          // The lines are labeled by a key above the plot rather than by text on the plot:
+          // most queries take about the median, so the data line runs right through any
+          // label placed beside the median line.
+          strokeDash: {
+            field: 'label',
+            type: 'nominal',
+            sort: referenceLines.map((line) => line.label),
+            scale: {
+              domain: referenceLines.map((line) => line.label),
+              range: referenceLines.map((line) => line.dash),
             },
-            encoding: { y, text: { field: 'label', type: 'nominal' } },
+            legend: {
+              orient: 'top',
+              direction: 'horizontal',
+              title: null,
+              symbolType: 'stroke',
+              symbolStrokeColor: '#69707D',
+              symbolStrokeWidth: 1.5,
+              symbolSize: 300,
+              labelFontWeight: 'bold',
+              labelColor: '#69707D',
+              // Vega truncates legend labels at 160px by default, cutting off "95th percentile".
+              labelLimit: 0,
+            },
           },
-        ],
+        },
       },
     ],
     config: { kibana: { renderer: 'svg' } },
@@ -153,13 +190,16 @@ export const QueryTimeChart: React.FC<QueryTimeChartProps> = ({ queries }) => {
 
   const points = useMemo(() => buildQueryTimePoints(queries), [queries]);
   const stats = useMemo(() => computeQueryTimeStats(points), [points]);
+  const compact = useIsWithinBreakpoints(['xs', 's']);
   // The vega expression's spec argument is a string containing the JSON specification.
   const expression = useMemo(
     () =>
       stats
-        ? `vega spec=${JSON.stringify(JSON.stringify(buildQueryTimeSpec(points, stats)))}`
+        ? `vega spec=${JSON.stringify(
+            JSON.stringify(buildQueryTimeSpec(points, stats, { compact }))
+          )}`
         : '',
-    [points, stats]
+    [points, stats, compact]
   );
 
   return (

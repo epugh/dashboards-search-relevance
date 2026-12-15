@@ -4,7 +4,14 @@
  */
 
 import React, { useMemo } from 'react';
-import { EuiCallOut, EuiPanel, EuiSpacer, EuiText, EuiTitle } from '@elastic/eui';
+import {
+  EuiCallOut,
+  EuiPanel,
+  EuiSpacer,
+  EuiText,
+  EuiTitle,
+  useIsWithinBreakpoints,
+} from '@elastic/eui';
 import { useOpenSearchDashboards } from '../../../../../../src/plugins/opensearch_dashboards_react/public';
 import { AppPluginStartDependencies } from '../../../types';
 import { MetricsCollection } from '../../../types/index';
@@ -44,7 +51,16 @@ export const orderedMetricNames = (rows: MetricValueRow[]): string[] =>
 
 export const SHOWN_METRICS_PARAM = 'shownMetrics';
 
-export const buildMetricsDistributionSpec = (rows: MetricValueRow[]) => {
+export interface MetricsDistributionSpecOptions {
+  // Narrow (phone-width) layout: the legend moves below the plot and the y-axis title is
+  // dropped, so the curves get the full width of the panel.
+  compact?: boolean;
+}
+
+export const buildMetricsDistributionSpec = (
+  rows: MetricValueRow[],
+  { compact = false }: MetricsDistributionSpecOptions = {}
+) => {
   const metricNames = orderedMetricNames(rows);
   return {
     $schema: 'https://vega.github.io/schema/vega-lite/v5.json',
@@ -88,12 +104,16 @@ export const buildMetricsDistributionSpec = (rows: MetricValueRow[]) => {
         type: 'quantitative',
         title: 'Score',
         scale: { domain: [0, 1] },
+        ...(compact && { axis: { tickCount: 5 } }),
       },
       y: {
         field: 'relativeDensity',
         type: 'quantitative',
-        title: 'Relative density',
+        // On a phone the description above the chart explains the y axis, so its title
+        // isn't worth the width it takes from the plot.
+        title: compact ? null : 'Relative density',
         scale: { domain: [0, 1] },
+        ...(compact && { axis: { tickCount: 3 } }),
         // Overlay the curves (like ggplot2's geom_density) rather than stacking the areas.
         stack: null,
       },
@@ -102,6 +122,12 @@ export const buildMetricsDistributionSpec = (rows: MetricValueRow[]) => {
         type: 'nominal',
         title: 'Metric',
         sort: metricNames,
+        // A legend on the right takes about a third of a phone-width panel; below the plot,
+        // in rows of two, it costs only height. (Three columns overflow the ~275px panel that
+        // a 390px phone leaves after the side navigation.)
+        ...(compact && {
+          legend: { orient: 'bottom', direction: 'horizontal', columns: 2, title: null },
+        }),
       },
       // opacity fades both the line and the fill of a metric that's toggled off;
       // fillOpacity keeps the fill light so overlapping curves stay readable.
@@ -149,11 +175,15 @@ export const MetricsDistributionChart: React.FC<MetricsDistributionChartProps> =
     },
   } = useOpenSearchDashboards<Pick<AppPluginStartDependencies, 'expressions'>>();
 
+  const compact = useIsWithinBreakpoints(['xs', 's']);
   const rows = useMemo(() => buildMetricValueRows(metrics), [metrics]);
   // The vega expression's spec argument is a string containing the JSON specification.
   const expression = useMemo(
-    () => `vega spec=${JSON.stringify(JSON.stringify(buildMetricsDistributionSpec(rows)))}`,
-    [rows]
+    () =>
+      `vega spec=${JSON.stringify(
+        JSON.stringify(buildMetricsDistributionSpec(rows, { compact }))
+      )}`,
+    [rows, compact]
   );
 
   return (
@@ -171,8 +201,8 @@ export const MetricsDistributionChart: React.FC<MetricsDistributionChartProps> =
           <EuiText size="s" color="subdued">
             How per-query scores are spread across {metrics.length}{' '}
             {metrics.length === 1 ? 'query' : 'queries'}. Each curve is scaled so its peak is 1,
-            which marks where most queries land for that metric. Click a metric in the legend to
-            turn it on or off.
+            which marks where most queries land for that metric. {compact ? 'Tap' : 'Click'} a
+            metric in the legend to turn it on or off.
           </EuiText>
           <EuiSpacer size="s" />
           <div

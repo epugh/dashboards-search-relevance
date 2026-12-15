@@ -38,6 +38,11 @@ import {
   ScheduledJob,
 } from '../../../types/index';
 import { ScheduleDetails } from '../../common/ScheduleDetails';
+import {
+  buildMobileMetricsColumn,
+  hiddenOnMobile,
+  queryMobileOptions,
+} from '../metrics/query_results_mobile';
 import { MetricsSummaryPanel } from '../metrics/metrics_summary';
 import { MetricsDistributionChart } from '../metrics/metrics_distribution_chart';
 import { QueryTimeChart } from '../metrics/query_time_chart';
@@ -453,12 +458,14 @@ export const EvaluationExperimentView: React.FC<EvaluationExperimentViewProps> =
               {queryText}
             </EuiButtonEmpty>
           ),
+          mobileOptions: queryMobileOptions(handleQueryClick),
         },
         {
           field: 'status',
           name: 'Status',
           dataType: 'string',
           sortable: true,
+          mobileOptions: { header: false },
           render: (_status: QueryEvaluationStatus, row: QueryEvaluationRow) =>
             getStatusIndicator(row.status, row.statusMessage),
         },
@@ -494,6 +501,8 @@ export const EvaluationExperimentView: React.FC<EvaluationExperimentViewProps> =
           ),
           dataType: 'number',
           sortable: true,
+          // On phones these are replaced by the single metrics grid added below.
+          mobileOptions: hiddenOnMobile,
           render: (value: any, row: QueryEvaluationRow) => {
             if (row.status !== 'success') {
               return '—';
@@ -508,6 +517,9 @@ export const EvaluationExperimentView: React.FC<EvaluationExperimentViewProps> =
           },
         });
       });
+      if (metricNames.length > 0) {
+        columns.push(buildMobileMetricsColumn(metricNames));
+      }
 
       setTableColumns(columns);
       setLoading(false);
@@ -570,7 +582,7 @@ export const EvaluationExperimentView: React.FC<EvaluationExperimentViewProps> =
   };
 
   const resultsPane = (
-    <EuiPanel hasBorder paddingSize="l">
+    <EuiPanel hasBorder paddingSize="l" className="srwQueryResultsPane">
       {error ? (
         <EuiCallOut title="Error" color="danger">
           <p>{error}</p>
